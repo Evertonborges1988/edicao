@@ -113,7 +113,10 @@ function porForn(gastos) {
 /* =============== estado de tela =============== */
 let view = "home";
 let mes = mesDe(hoje());
-let filtro = { q: "", tipo: "todos", cat: "", forn: "" };
+let filtro = { q: "", tipo: "todos", cat: "", forn: "", de: "", ate: "" }; // de/ate = intervalo de VENCIMENTO
+let PG = null; // confirmação de pagamento aberta
+function somaDias(s, n) { const d = new Date(s + "T12:00:00"); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
+const fimDoMes = m => { const [y, mo] = m.split("-").map(Number); return `${m}-${pad(diasNoMes(y, mo))}`; };
 let faixa = "12"; // análise: 6 | 12 | prox
 let F = null; // formulário aberto
 
@@ -237,8 +240,8 @@ function linhaItem(x) {
   const atraso = !x.pago && x.venc && x.venc < hoje();
   const rec = x.k === "r";
   const parcela = x.tparc > 1 ? ` · ${x.parc}/${x.tparc}` : "";
-  const sub = rec ? `<span class="tag">Receita</span>${x.carry ? "saldo anterior" : x.pago ? "recebido" : "a receber"}`
-    : `${x.cat ? `<span class="tag">${esc(x.cat)}</span>` : ""}${esc(x.forn || "")}${parcela}${x.venc ? ` · vence ${fmtDia(x.venc)}` : ""}${atraso ? ` · <b>atrasado</b>` : ""}`;
+  const sub = rec ? `<span class="tag">Receita</span>${x.carry ? "saldo anterior" : x.pago ? `recebido${x.pgto ? ` em ${fmtDia(x.pgto)}` : ""}` : "a receber"}`
+    : `${x.cat ? `<span class="tag">${esc(x.cat)}</span>` : ""}${esc(x.forn || "")}${parcela}${x.venc ? ` · vence ${fmtDia(x.venc)}` : ""}${x.pago && x.pgto ? ` · <span class="pgto">pago em ${fmtDia(x.pgto)}</span>` : ""}${atraso ? ` · <b>atrasado</b>` : ""}`;
   return `<div class="item ${x.pago ? "" : "pend"} ${atraso ? "atraso" : ""}" data-act="editar" data-id="${x.id}" role="button" tabindex="0">
     <span class="chk ${rec ? "rec" : ""} ${x.pago ? "on" : ""}" data-act="pagar" data-id="${x.id}" role="checkbox" aria-checked="${!!x.pago}" aria-label="${rec ? "Marcar como recebido" : "Marcar como pago"}">${ICON.check}</span>
     <span class="meio"><div class="d">${esc(x.desc || x.cat || "(sem descrição)")}</div><div class="s">${sub}</div></span>
@@ -246,8 +249,14 @@ function linhaItem(x) {
 }
 
 function listaFiltrada() {
-  const q = norm(filtro.q);
-  return vivos().filter(x => x.mes === mes).filter(x => {
+  const q = norm(filtro.q), porVenc = !!(filtro.de || filtro.ate);
+  // com filtro de vencimento ativo, procura em TODOS os meses (o vencimento manda, não a aba do mês)
+  return vivos().filter(x => porVenc || x.mes === mes).filter(x => {
+    if (porVenc) { // sem data de vencimento não dá para filtrar por data
+      if (!x.venc) return false;
+      if (filtro.de && x.venc < filtro.de) return false;
+      if (filtro.ate && x.venc > filtro.ate) return false;
+    }
     if (filtro.tipo === "d" && x.k !== "d") return false;
     if (filtro.tipo === "r" && x.k !== "r") return false;
     if (filtro.tipo === "pend" && (x.pago || x.valor <= 0)) return false;
@@ -273,13 +282,25 @@ function htmlLista() {
     + `<div class="total-bar"><span>${li.length} lançamentos</span><span class="num">${tR ? `+${brl(tR)} · ` : ""}−${brl(tD)}</span></div>`;
 }
 function telaLancamentos() {
-  const mesItens = vivos().filter(x => x.mes === mes);
+  const porVenc = !!(filtro.de || filtro.ate), h = hoje();
+  const mesItens = vivos().filter(x => porVenc || x.mes === mes);
+  const semVenc = porVenc ? vivos().filter(x => !x.venc && x.valor > 0 && !x.pago).length : 0;
+  const presets = [["tudo", "Todos", "", ""], ["atrasadas", "Vencidas", "", somaDias(h, -1)], ["hoje", "Hoje", h, h], ["7d", "Próx. 7 dias", h, somaDias(h, 7)], ["mes", "Este mês", mes + "-01", fimDoMes(mes)]];
+  const ativo = (presets.find(p => p[2] === (filtro.de || "") && p[3] === (filtro.ate || "") && (p[0] !== "atrasadas" || filtro.tipo === "pend")) || [])[0];
   const cats = [...new Set(mesItens.map(x => x.cat).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pt"));
   const forns = [...new Set(mesItens.map(x => x.forn).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pt"));
   const tipos = [["todos", "Todos"], ["pend", "Pendentes"], ["d", "Despesas"], ["r", "Receitas"]];
   return `${topbar()}<div class="wrap">
     <div class="busca">${ICON.search}<input id="q" type="search" placeholder="Buscar: mercado, Netflix, Bi…" value="${esc(filtro.q)}" autocomplete="off"></div>
     <div class="chips">${tipos.map(([k, n]) => `<button class="chip ${filtro.tipo === k ? "on" : ""}" data-act="ftipo" data-k="${k}">${n}</button>`).join("")}</div>
+    <div class="venc-box">
+      <div class="rot">Filtrar por vencimento</div>
+      <div class="chips" style="padding-bottom:6px">${presets.map(([k, n]) => `<button class="chip ${ativo === k ? "on" : ""}" data-act="fvenc" data-k="${k}">${n}</button>`).join("")}</div>
+      <div class="duas">
+        <div class="campo" style="margin:0"><label for="fde">De</label><input type="date" id="fde" value="${filtro.de || ""}"></div>
+        <div class="campo" style="margin:0"><label for="fate">Até</label><input type="date" id="fate" value="${filtro.ate || ""}"></div></div>
+      ${porVenc ? `<div class="muted sm" style="margin-top:8px">Mostrando vencimentos ${filtro.de ? `de ${fmtDia(filtro.de)}/${filtro.de.slice(0, 4)} ` : ""}${filtro.ate ? `até ${fmtDia(filtro.ate)}/${filtro.ate.slice(0, 4)} ` : ""}em <b>todos os meses</b>.${semVenc ? ` ${semVenc} lançamento${semVenc > 1 ? "s" : ""} sem data de vencimento não aparece${semVenc > 1 ? "m" : ""} aqui.` : ""}</div>` : ""}
+    </div>
     <div class="sel-row">
       <select class="sel" id="fcat" aria-label="Categoria"><option value="">Categoria: todas</option>${cats.map(c => `<option ${filtro.cat === c ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
       <select class="sel" id="fforn" aria-label="Cartão ou fornecedor"><option value="">Cartão: todos</option>${forns.map(c => `<option ${filtro.forn === c ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
@@ -328,7 +349,7 @@ function telaAjustes() {
     <h2>Sincronizar com a esposa</h2>
     <div class="card">
       <div class="status-sync"><span class="dot ${conectado ? "on" : ""}"></span><span>${conectado ? "Conectado — os dois celulares usam os mesmos dados" : "Não conectado — dados só neste celular"}</span></div>
-      ${conectado ? `<div class="muted sm" style="margin-bottom:12px">${esc(sp.email)} · ${syncMsg || "pronto"} · ${items.length} lançamentos · v4</div>
+      ${conectado ? `<div class="muted sm" style="margin-bottom:12px">${esc(sp.email)} · ${syncMsg || "pronto"}</div>
         <button class="btn sec" data-act="sync-agora">Sincronizar agora</button>
         <button class="btn sec" style="margin-top:8px" data-act="desconectar">Desconectar</button>`
       : `<div class="muted sm" style="margin-bottom:12px">Veja o passo a passo no arquivo <b>LEIA-ME.md</b> (leva ~10 min, uma vez só).</div>
@@ -376,8 +397,8 @@ function navHtml() {
 /* =============== formulário (novo / editar) =============== */
 function novoForm(k = "d", base = null) {
   const h = hoje();
-  F = base ? { ...base, valorTxt: String(base.valor).replace(".", ","), editando: true, modo: "vista", n: 2 } : {
-    k, id: null, valorTxt: "", desc: "", cat: "", forn: "", tipo: "Variável", comp: h, venc: h, pago: true,
+  F = base ? { ...base, pgto: base.pago ? (base.pgto || h) : "", valorTxt: String(base.valor).replace(".", ","), editando: true, modo: "vista", n: 2 } : {
+    k, id: null, valorTxt: "", desc: "", cat: "", forn: "", tipo: "Variável", comp: h, venc: h, pago: true, pgto: h,
     modo: "vista", n: 2, ehParcela: false, editando: false, vencManual: false,
   };
   F.erro = ""; renderSheet();
@@ -388,7 +409,7 @@ function sugerirVenc() { // usa o dia de vencimento usual do cartão
   let [y, m] = F.comp.split("-").map(Number); let d = Math.min(dia, diasNoMes(y, m));
   let venc = `${y}-${pad(m)}-${pad(d)}`;
   if (venc < F.comp) { const nm = addMes(`${y}-${pad(m)}`, 1).split("-").map(Number); venc = `${nm[0]}-${pad(nm[1])}-${pad(Math.min(dia, diasNoMes(nm[0], nm[1])))}`; }
-  F.venc = venc; F.pago = venc <= hoje();
+  F.venc = venc; F.pago = venc <= hoje(); F.pgto = F.pago ? (F.pgto || hoje()) : "";
 }
 function renderSheet() {
   const el = $("#sheet"); if (!F) { el.hidden = true; el.innerHTML = ""; document.body.style.overflow = ""; return; }
@@ -418,6 +439,8 @@ function renderSheet() {
       ${F.modo !== "vista" ? `<div class="stepper" style="margin-top:10px"><button data-act="fn" data-d="-1" aria-label="Menos">−</button><b>${F.n}</b><button data-act="fn" data-d="1" aria-label="Mais">+</button><span class="muted sm">${F.modo === "parc" ? "parcelas" : "meses"}</span></div>` : ""}
       ${F.modo === "parc" ? `<button class="tgl" style="margin:10px 0 0" data-act="fpar"><span>O valor digitado é de <b>cada parcela</b></span><span class="sw ${F.ehParcela ? "on" : ""}"></span></button>` : ""}</div>`}
     <button class="tgl" data-act="fpago"><span>${d ? "Já foi pago" : "Já foi recebido"}</span><span class="sw ${F.pago ? "on" : ""}"></span></button>
+    <div class="campo" id="campo-pgto" ${F.pago ? "" : "hidden"}><label for="f-pgto">${d ? "Data do pagamento" : "Data do recebimento"}</label><input type="date" id="f-pgto" value="${F.pgto || ""}">
+      <div class="chips" style="padding:8px 0 0"><button class="chip" data-act="fpg-set" data-v="${hoje()}">Hoje</button><button class="chip" data-act="fpg-set" data-v="${somaDias(hoje(), -1)}">Ontem</button>${F.venc ? `<button class="chip" data-act="fpg-set" data-v="${F.venc}">No vencimento</button>` : ""}</div></div>
     ${F.erro ? `<div class="erro" role="alert">${esc(F.erro)}</div>` : ""}
     <button class="btn" data-act="salvar">${F.editando ? "Salvar alterações" : "Salvar"}</button>
     ${F.editando ? `<button class="btn perigo" style="margin-top:10px" data-act="excluir">Excluir lançamento</button>` : ""}
@@ -440,7 +463,7 @@ function salvarForm() {
   const base = { k: F.k, desc, tipo: d ? F.tipo : undefined, cat: d ? F.cat.trim() : undefined, forn: d ? F.forn.trim() : undefined };
   if (F.editando) {
     const it = items.find(x => x.id === F.id); if (!it) return;
-    Object.assign(it, { desc, valor, venc: F.venc, mes: mesDe(F.venc), pago: F.pago, pgto: F.pago ? (it.pgto || h) : null, _u: agora });
+    Object.assign(it, { desc, valor, venc: F.venc, mes: mesDe(F.venc), pago: F.pago, pgto: F.pago ? (F.pgto || h) : null, _u: agora });
     if (d) Object.assign(it, { tipo: F.tipo, cat: F.cat.trim(), forn: F.forn.trim(), comp: F.comp });
   } else {
     const n = F.modo === "vista" ? 1 : F.n;
@@ -449,7 +472,7 @@ function salvarForm() {
       const venc = addMesData(F.venc, i), pagoI = i === 0 && F.pago;
       let val = parcela; if (F.modo === "parc" && !F.ehParcela && i === n - 1) val = r2(valor - parcela * (n - 1)); // fecha centavos
       items.push({ id: uid(), ...base, mes: mesDe(venc), venc, comp: d ? (i === 0 ? F.comp : venc) : undefined, valor: val,
-        parc: F.modo === "parc" ? i + 1 : 0, tparc: F.modo === "parc" ? n : 0, pago: pagoI, pgto: pagoI ? h : null, _u: agora });
+        parc: F.modo === "parc" ? i + 1 : 0, tparc: F.modo === "parc" ? n : 0, pago: pagoI, pgto: pagoI ? (F.pgto || h) : null, _u: agora });
     }
     mes = mesDe(F.venc);
   }
@@ -470,7 +493,33 @@ function mostrarTip(el) {
 }
 function pagar(id) {
   const it = items.find(x => x.id === id); if (!it) return;
-  it.pago = !it.pago; it.pgto = it.pago ? hoje() : null; it._u = Date.now(); salvarItens(); render();
+  if (it.pago) { // desmarcar: tira o pagamento e a data
+    it.pago = false; it.pgto = null; it._u = Date.now(); salvarItens(); render(); return aviso(it.k === "r" ? "Marcado como a receber" : "Marcado como não pago");
+  }
+  abrirPagamento(it);
+}
+function abrirPagamento(it) { // pergunta a data do pagamento (padrão: hoje)
+  PG = { id: it.id, data: hoje() };
+  const rec = it.k === "r", el = $("#sheet"); el.hidden = false; document.body.style.overflow = "hidden";
+  el.innerHTML = `<div class="folha" role="dialog" aria-modal="true" aria-label="${rec ? "Confirmar recebimento" : "Confirmar pagamento"}">
+    <div class="puxador"></div>
+    <div class="cab"><b>${rec ? "Confirmar recebimento" : "Confirmar pagamento"}</b><button class="icon-btn" data-act="fechar-imp" aria-label="Fechar">${ICON.x}</button></div>
+    <div class="card" style="margin-bottom:14px"><div style="font-weight:650">${esc(it.desc || it.cat || "")}</div>
+      <div class="muted sm">${esc(it.forn || "")}${it.venc ? ` · vence ${fmtDia(it.venc)}/${it.venc.slice(0, 4)}` : ""}</div>
+      <div class="num" style="font-size:24px;font-weight:700;margin-top:6px">${brl(it.valor)}</div></div>
+    <div class="campo"><label for="pg-data">${rec ? "Data do recebimento" : "Data do pagamento"}</label><input type="date" id="pg-data" value="${PG.data}"></div>
+    <div class="chips" style="padding:0 0 14px"><button class="chip" data-act="pg-set" data-v="${hoje()}">Hoje</button><button class="chip" data-act="pg-set" data-v="${somaDias(hoje(), -1)}">Ontem</button>${it.venc ? `<button class="chip" data-act="pg-set" data-v="${it.venc}">No vencimento</button>` : ""}</div>
+    <div class="erro" id="pg-erro" role="alert" hidden></div>
+    <button class="btn" data-act="pg-ok">${rec ? "Confirmar recebimento" : "Confirmar pagamento"}</button></div>`;
+}
+function confirmarPagamento() {
+  const data = $("#pg-data")?.value; if (!PG) return;
+  if (!data) { const e = $("#pg-erro"); e.hidden = false; e.textContent = "Escolha a data."; return; }
+  const it = items.find(x => x.id === PG.id); PG = null;
+  const el = $("#sheet"); el.hidden = true; el.innerHTML = ""; document.body.style.overflow = "";
+  if (!it) return;
+  it.pago = true; it.pgto = data; it._u = Date.now(); salvarItens(); render();
+  aviso(`${it.k === "r" ? "Recebido" : "Pago"} em ${fmtDia(data)}`);
 }
 function baixar(nome, texto, tipo) {
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([texto], { type: tipo })); a.download = nome;
@@ -575,9 +624,9 @@ function gerarRelatorio(m, { lanc = true, pergunta = "" } = {}) {
   P("");
 
   if (lanc) {
-    P("# 10. TODOS OS LANÇAMENTOS DO MÊS (data | tipo | categoria | cartão/fornecedor | descrição | valor | pago)");
+    P("# 10. TODOS OS LANÇAMENTOS DO MÊS (vencimento | tipo | categoria | cartão/fornecedor | descrição | valor | pago e data do pagamento)");
     vivos().filter(x => x.mes === m).sort((a, b) => (a.venc || "").localeCompare(b.venc || "")).forEach(x =>
-      P(fmtDia(x.venc), " | ", x.k === "r" ? "Receita" : (x.transf ? "Guardado" : x.tipo), " | ", x.cat || "-", " | ", x.forn || "-", " | ", x.desc, x.tparc > 1 ? ` (${x.parc}/${x.tparc})` : "", " | ", t$(x.valor), " | ", x.pago ? "sim" : "não"));
+      P(fmtDia(x.venc), " | ", x.k === "r" ? "Receita" : (x.transf ? "Guardado" : x.tipo), " | ", x.cat || "-", " | ", x.forn || "-", " | ", x.desc, x.tparc > 1 ? ` (${x.parc}/${x.tparc})` : "", " | ", t$(x.valor), " | ", x.pago ? "sim" + (x.pgto ? " em " + fmtDia(x.pgto) : "") : "não"));
     P("");
   }
   if (pergunta.trim()) { P("# MINHA PERGUNTA / FOCO"); P(pergunta.trim()); P(""); }
@@ -703,7 +752,13 @@ document.addEventListener("click", e => {
     fmodo: () => { F.modo = el.dataset.v; if (F.modo === "mensal" && F.n < 12) F.n = 12; if (F.modo === "parc" && F.n > 36) F.n = 2; if (F.modo === "mensal") F.tipo = "Fixo"; renderSheet(); },
     fn: () => { F.n = Math.max(2, Math.min(60, F.n + +el.dataset.d)); renderSheet(); },
     fpar: () => { F.ehParcela = !F.ehParcela; renderSheet(); },
-    fpago: () => { F.pago = !F.pago; renderSheet(); },
+    fpago: () => { F.pago = !F.pago; F.pgto = F.pago ? (F.pgto || hoje()) : ""; renderSheet(); },
+    "fpg-set": () => { F.pgto = el.dataset.v; patchForm(); },
+    fvenc: () => { const h = hoje(), k = el.dataset.k, m = {
+      tudo: ["", "", filtro.tipo === "pend" ? "todos" : filtro.tipo], atrasadas: ["", somaDias(h, -1), "pend"], hoje: [h, h, filtro.tipo], "7d": [h, somaDias(h, 7), filtro.tipo], mes: [mes + "-01", fimDoMes(mes), filtro.tipo] }[k];
+      filtro.de = m[0]; filtro.ate = m[1]; filtro.tipo = m[2]; render(); },
+    "pg-set": () => { const i = $("#pg-data"); if (i) i.value = el.dataset.v; },
+    "pg-ok": () => confirmarPagamento(),
     salvar: salvarForm,
     excluir: () => { if (confirm("Excluir este lançamento?")) { const it = items.find(x => x.id === F.id); if (it) { it._del = true; it._u = Date.now(); } invalidar(); salvarItens(); F = null; renderSheet(); render(); aviso("Lançamento excluído"); } },
     ftipo: () => { filtro.tipo = el.dataset.k; render(); },
@@ -715,16 +770,16 @@ document.addEventListener("click", e => {
     importar: () => $("#arq").click(),
     "importar-xlsx": () => $("#arq-xlsx").click(),
     "imp-go": () => rodarImportacao(),
-    "fechar-imp": () => { IMP = null; AN = null; F = null; renderSheet(); },
+    "fechar-imp": () => { IMP = null; AN = null; PG = null; F = null; renderSheet(); },
     analise: () => abrirAnalise(),
     "an-lanc": () => { AN.lanc = !AN.lanc; renderAnalise(); },
     "an-copiar": () => copiarRelatorio(),
     "an-share": () => compartilharRelatorio(),
     exportar: () => baixar(`financas-backup-${hoje()}.json`, JSON.stringify({ versao: 1, despesas: vivos().filter(x => x.k === "d"), receitas: vivos().filter(x => x.k === "r") }), "application/json"),
     "exportar-csv": () => {
-      const cab = ["tipo", "mes", "vencimento", "data_compra", "tipo_despesa", "categoria", "fornecedor", "descricao", "parcela", "total_parcelas", "valor", "pago"];
+      const cab = ["tipo", "mes", "vencimento", "data_compra", "tipo_despesa", "categoria", "fornecedor", "descricao", "parcela", "total_parcelas", "valor", "pago", "data_pagamento"];
       const q = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
-      const linhas = vivos().sort((a, b) => a.mes.localeCompare(b.mes)).map(x => [x.k === "d" ? "Despesa" : "Receita", x.mes, x.venc, x.comp, x.tipo, x.cat, x.forn, x.desc, x.parc, x.tparc, String(x.valor).replace(".", ","), x.pago ? "Sim" : "Não"].map(q).join(";"));
+      const linhas = vivos().sort((a, b) => a.mes.localeCompare(b.mes)).map(x => [x.k === "d" ? "Despesa" : "Receita", x.mes, x.venc, x.comp, x.tipo, x.cat, x.forn, x.desc, x.parc, x.tparc, String(x.valor).replace(".", ","), x.pago ? "Sim" : "Não", x.pgto || ""].map(q).join(";"));
       baixar(`financas-${hoje()}.csv`, "﻿" + [cab.join(";"), ...linhas].join("\n"), "text/csv;charset=utf-8");
     },
     apagar: () => { if (confirm("Apagar TODOS os dados deste celular? (se estiver sincronizado, eles voltam do servidor)") && confirm("Tem certeza?")) { items = []; invalidar(); gravar(LS_ITEMS, []); cfg.supa.lastPull = 0; cfg.supa.lastPush = 0; salvarCfg(); render(); } },
@@ -744,7 +799,8 @@ document.addEventListener("input", e => {
   else if (t.id === "f-cat") F.cat = t.value;
   else if (t.id === "f-forn") F.forn = t.value;
   else if (t.id === "f-comp") { F.comp = t.value; sugerirVenc(); }
-  else if (t.id === "f-venc") { F.venc = t.value; F.vencManual = true; F.pago = F.venc <= hoje() ? F.pago : false; }
+  else if (t.id === "f-venc") { F.venc = t.value; F.vencManual = true; F.pago = F.venc <= hoje() ? F.pago : false; if (!F.pago) F.pgto = ""; else F.pgto ||= hoje(); }
+  else if (t.id === "f-pgto") F.pgto = t.value;
 });
 document.addEventListener("change", e => {
   const t = e.target;
@@ -753,12 +809,14 @@ document.addEventListener("change", e => {
   else if (t.id === "arq" && t.files[0]) { t.files[0].text().then(importarJson); t.value = ""; }
   else if (t.id === "arq-xlsx" && t.files[0]) { abrirImportacao(t.files[0]); t.value = ""; }
   else if (t.dataset?.meta) { cfg.metas[t.dataset.meta] = Math.max(0, Math.min(100, parseNum(t.value))); salvarCfg(); }
+  else if (t.id === "fde") { filtro.de = t.value; render(); }
+  else if (t.id === "fate") { filtro.ate = t.value; render(); }
   else if (t.id === "cartoes") { cfg.cartoes = t.value.split(",").map(s => s.trim()).filter(Boolean); salvarCfg(); invalidar(); }
   // Atenção: nestes casos NÃO redesenhar a folha — o "change" dispara ao sair do campo, no meio do toque
   // no próximo botão, e redesenhar fazia esse toque se perder. Só atualizamos os campos no lugar.
   else if (F && (t.id === "f-desc")) { aplicarAutofill(); patchForm(); }
   else if (F && (t.id === "f-forn" || t.id === "f-cat")) { sugerirVenc(); patchForm(); }
-  else if (F && (t.id === "f-comp" || t.id === "f-venc")) patchForm();
+  else if (F && (t.id === "f-comp" || t.id === "f-venc" || t.id === "f-pgto")) patchForm();
 });
 function patchForm() {
   const folha = $("#sheet .folha"); if (!folha) return;
@@ -768,6 +826,7 @@ function patchForm() {
   folha.querySelectorAll('[data-act="fforn"]').forEach(b => b.classList.toggle("on", b.dataset.v === F.forn));
   folha.querySelectorAll('[data-act="ftipo2"]').forEach(b => b.classList.toggle("on", (b.dataset.v === "Fixo") === (F.tipo === "Fixo")));
   const sw = folha.querySelector('[data-act="fpago"] .sw'); if (sw) sw.classList.toggle("on", !!F.pago);
+  const cp = $("#campo-pgto"); if (cp) { cp.hidden = !F.pago; set("f-pgto", F.pgto || ""); }
   const c = $(".calc"), v = parseNum(F.valorTxt);
   if (c) c.textContent = !F.editando && F.modo === "parc" && v > 0 ? `${F.n}× de ${brl(F.ehParcela ? v : r2(v / F.n))}` : "";
 }
@@ -807,16 +866,13 @@ async function sincronizar(manual) {
       await supaReq("lancamentos?on_conflict=id", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify(lote) });
     }
     if (sujos.length) sp().lastPush = Math.max(...sujos.map(x => x._u));
-    // paginação por offset com ordem estável (atualizado, id): muitas linhas podem ter o mesmo "atualizado"
-    // (ex.: importação inicial), e "gt" sozinho parava após a 1ª página de 1000.
-    const base = sp().lastPull; let desde = base, mudou = 0, off = 0;
+    let desde = sp().lastPull, mudou = 0;
     for (;;) {
-      const rows = await supaReq(`lancamentos?select=id,dados,atualizado,apagado&atualizado=gte.${base}&order=atualizado.asc,id.asc&limit=1000&offset=${off}`);
+      const rows = await supaReq(`lancamentos?select=id,dados,atualizado,apagado&atualizado=gt.${desde}&order=atualizado.asc&limit=1000`);
       if (!rows?.length) break;
       const mapa = new Map(items.map(x => [x.id, x]));
       for (const r of rows) { const l = mapa.get(r.id); if (!l || r.atualizado > (l._u || 0)) { mapa.set(r.id, { ...r.dados, _u: r.atualizado, _del: r.apagado }); mudou++; } desde = Math.max(desde, r.atualizado); }
       items = [...mapa.values()]; if (rows.length < 1000) break;
-      off += rows.length;
     }
     sp().lastPull = desde; if (mudou) { invalidar(); gravar(LS_ITEMS, items); }
     salvarCfg(); syncMsg = `última sincronização às ${new Date().toTimeString().slice(0, 5)}`;
